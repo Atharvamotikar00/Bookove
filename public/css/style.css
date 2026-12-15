@@ -1,6 +1,6 @@
 @font-face {
-  font-family: 'Graffiti Stream Extrude';
-  src: url('../fonts/GraffitiStreamExtrude.otf') format('opentype');
+  font-family: 'Cravelo DEMO';
+  src: url('../fonts/CraveloDEMO.otf') format('opentype');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -21,10 +21,10 @@
   --danger: #cc0000;
   --success: #007700;
   
-  --font-graffiti: 'Graffiti Stream Extrude', 'Permanent Marker', cursive;
-  --font-display: 'Graffiti Stream Extrude', 'Poppins', system-ui, sans-serif;
-  --font-body: 'Graffiti Stream Extrude', 'Poppins', system-ui, sans-serif;
-  --font-mono: 'Graffiti Stream Extrude', 'Poppins', monospace;
+  --font-graffiti: 'Cravelo DEMO', 'Permanent Marker', cursive;
+  --font-display: 'Cravelo DEMO', 'Poppins', system-ui, sans-serif;
+  --font-body: 'Cravelo DEMO', 'Poppins', system-ui, sans-serif;
+  --font-mono: 'Cravelo DEMO', 'Poppins', monospace;
   
   --radius: 12px;
   --shadow: 4px 4px 0px #000;
