@@ -42,8 +42,20 @@ form.addEventListener('submit', async (e) => {
     return;
   }
 
+  const file = fileInput.files[0];
+  if (file.size === 0) {
+    msgEl.textContent = 'That file appears to be empty.';
+    msgEl.className = 'form-msg error';
+    return;
+  }
+  if (file.size > 200 * 1024 * 1024) {
+    msgEl.textContent = 'That file is larger than 200MB. Please compress it or split it first.';
+    msgEl.className = 'form-msg error';
+    return;
+  }
+
   const formData = new FormData();
-  formData.append('file', fileInput.files[0]);
+  formData.append('file', file);
   formData.append('title', document.getElementById('title').value);
   formData.append('author', document.getElementById('author').value);
   formData.append('description', document.getElementById('description').value);
@@ -53,26 +65,44 @@ form.addEventListener('submit', async (e) => {
   formData.append('language', document.getElementById('language').value);
 
   const submitBtn = form.querySelector('button[type="submit"]');
+  const originalLabel = submitBtn.textContent;
   submitBtn.disabled = true;
   submitBtn.textContent = 'Uploading…';
+  msgEl.textContent = 'Uploading your book — this can take a moment for larger files…';
+  msgEl.className = 'form-msg';
 
   try {
     const res = await fetch('/api/books/upload', { method: 'POST', body: formData });
-    const data = await res.json();
+    // The server normally replies with JSON, but a proxy/rate-limit page may
+    // return plain text or HTML. Handle both so the user sees a real reason.
+    const raw = await res.text();
+    let data;
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = { error: raw && raw.length < 300 ? raw.trim() : '' };
+    }
 
     if (!res.ok) {
-      throw new Error(data.error || 'Upload failed.');
+      if (res.status === 413) throw new Error('That file is too large for the server to accept.');
+      throw new Error(data.error || `Upload failed (server returned ${res.status}). Please try again.`);
+    }
+    if (!data || !data.id) {
+      throw new Error('The server did not confirm the upload. Please check your shelf before retrying.');
     }
 
     msgEl.textContent = 'Added! Taking you to the shelf…';
     msgEl.className = 'form-msg success';
     setTimeout(() => { window.location.href = `reader.html?id=${data.id}`; }, 900);
   } catch (err) {
-    msgEl.textContent = err.message;
+    const isNetwork = err instanceof TypeError;
+    msgEl.textContent = isNetwork
+      ? 'Network error while uploading — check your connection and try again.'
+      : (err.message || 'Upload failed. Please try again.');
     msgEl.className = 'form-msg error';
   } finally {
     submitBtn.disabled = false;
-    submitBtn.textContent = 'Add to shelf';
+    submitBtn.textContent = originalLabel;
   }
 });
 

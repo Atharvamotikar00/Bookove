@@ -120,7 +120,12 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     return res.status(401).json({ error: 'Please sign in to upload books.' });
   }
 
-  const { title, author, description, isPublicDomain, rightsAttested, genres, language } = req.body;
+  const { title, author, description, genres, language } = req.body;
+  // Multipart form fields arrive as strings, so "false" would otherwise be
+  // truthy. Normalise the two consent checkboxes explicitly.
+  const toBool = (v) => v === true || v === 'true' || v === 'on' || v === '1' || v === 1;
+  const isPublicDomain = toBool(req.body.isPublicDomain);
+  const rightsAttested = toBool(req.body.rightsAttested);
 
   if (!req.file) {
     return res.status(400).json({ error: 'No file provided.' });
@@ -195,8 +200,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 
   try {
     await db.prepare(
-      `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain, file_size)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       bookId,
       title.trim(),
@@ -211,7 +216,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       user.username,
       user.avatar_url || '',
       rightsAttested ? 1 : 0,
-      isPublicDomain ? 1 : 0
+      isPublicDomain ? 1 : 0,
+      req.file.size || 0
     );
   } catch (err) {
     console.error('Book insert failed:', err);

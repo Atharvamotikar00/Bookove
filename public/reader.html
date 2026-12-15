@@ -54,7 +54,7 @@
   <div id="epub-view" style="display:none;"></div>
   <div id="mobi-fallback" class="mobi-fallback" style="display:none;">
     <h2>This MOBI file can't be read in-browser</h2>
-    <p>The server didn't have a converter available for this file. You can still download it and open it in your e-reader app of choice.</p>
+    <p id="mobi-fallback-msg">This file uses a format the in-browser reader can't parse (e.g. DRM encryption or KF8/HUFF compression). You can still download it and open it in your e-reader app of choice.</p>
   </div>
 </div>
 
@@ -79,6 +79,7 @@
 
 <script src="js/theme-toggle.js"></script>
 <script src="js/profile-card.js"></script>
+<script src="js/mobi.js"></script>
 <script src="js/reader.js"></script>
 <script src="js/audio-helper.js"></script>
 </body>

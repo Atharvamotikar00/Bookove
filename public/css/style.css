@@ -1,4 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Permanent+Marker&family=Poppins:wght@300;400;500;600;700;800;900&display=swap');
+@font-face {
+  font-family: 'Graffiti Stream Extrude';
+  src: url('../fonts/GraffitiStreamExtrude.otf') format('opentype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   /* Bold comic-book palette */
@@ -15,10 +21,10 @@
   --danger: #cc0000;
   --success: #007700;
   
-  --font-graffiti: 'Permanent Marker', cursive;
-  --font-display: 'Poppins', system-ui, sans-serif;
-  --font-body: 'Poppins', system-ui, sans-serif;
-  --font-mono: 'Poppins', monospace;
+  --font-graffiti: 'Graffiti Stream Extrude', 'Permanent Marker', cursive;
+  --font-display: 'Graffiti Stream Extrude', 'Poppins', system-ui, sans-serif;
+  --font-body: 'Graffiti Stream Extrude', 'Poppins', system-ui, sans-serif;
+  --font-mono: 'Graffiti Stream Extrude', 'Poppins', monospace;
   
   --radius: 12px;
   --shadow: 4px 4px 0px #000;
@@ -512,23 +518,25 @@ html.dark .logo-img {
   box-shadow: var(--shadow-lg);
   transition: transform 0.25s cubic-bezier(.25,.9,.35,1.15), box-shadow 0.2s ease;
   transform: rotate(0deg);
-  opacity: 0;
-  animation: cardPop 0.4s cubic-bezier(.25,.9,.35,1.15) forwards;
+  /* Base opacity stays 1 so no other rule (e.g. a hover animation) can ever
+     drop the card back to invisible; `both` still plays the entrance fade. */
+  opacity: 1;
+  animation: cardPop 0.4s cubic-bezier(.25,.9,.35,1.15) both;
 }
 .book-card:nth-child(odd) { transform: rotate(-1.2deg); }
 .book-card:nth-child(even) { transform: rotate(1.2deg); }
+/* Hover only deepens the shadow — no lift/grow transform, so the card stays
+   put under the cursor. */
 .book-card:hover {
-  transform: rotate(0deg) translateY(-12px) scale(1.04) !important;
   box-shadow: 8px 8px 0px #000;
   z-index: 10;
 }
 .book-card:focus-visible {
-  transform: rotate(0deg) translateY(-12px) scale(1.04) !important;
   outline: 4px solid var(--ink);
   outline-offset: 4px;
 }
 .book-card:active {
-  transform: rotate(0deg) translateY(-4px) scale(1.01) !important;
+  box-shadow: var(--shadow);
 }
 
 @keyframes cardPop {
@@ -1920,17 +1928,14 @@ html.dark .logo-img {
 .btn:active {
   transform: translateY(2px);
   box-shadow: 2px 2px 0px #000;
-}
-
-/* Book card hover animation enhancement */
+}/* Book card hover: shadow only — no transform lifting or hover animation. */
 .book-card {
-  transition: transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94), 
-              box-shadow 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  transition: box-shadow 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
-.book-card:hover {
-  animation: pulse 0.3s ease;
-}
+/* NOTE: no `animation` here on purpose — swapping in `pulse` on hover used to
+   replace cardPop, whose `forwards` fill was holding opacity at 1, so the card
+   vanished for as long as the cursor stayed on it. */
 
 /* Header search input focus animation */
 .header-search input[type="text"]:focus {

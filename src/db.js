@@ -116,16 +116,27 @@ let pushQueue = Promise.resolve();
 
 /** Encrypt + upload the local database. Serialized so writes never interleave. */
 function pushToBlob() {
-  pushQueue = pushQueue.then(async () => {
+  pushQueue = pushQueue.catch(() => {}).then(async () => {
     const plain = fs.readFileSync(DB_PATH);
-    const meta = await blob.put(DB_BLOB_KEY, encrypt(plain), {
-      access: 'public',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: 'application/octet-stream',
-    });
-    remoteStamp = meta.uploadedAt || new Date().toISOString();
-    dirty = false;
+    const payload = encrypt(plain);
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const meta = await blob.put(DB_BLOB_KEY, payload, {
+          access: 'public',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: 'application/octet-stream',
+        });
+        remoteStamp = meta.uploadedAt || new Date().toISOString();
+        dirty = false;
+        return;
+      } catch (err) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
   });
   return pushQueue;
 }
@@ -135,10 +146,13 @@ function pushToBlob() {
  * last synced — keeps stale instances from clobbering newer data. Throttled
  * so a burst of writes only checks once.
  */
-async function refreshIfStale() {
+async function refreshIfStale(force = false) {
   if (!useBlob || dirty) return;
   const now = Date.now();
-  if (now - lastCheckAt < 15000) return;
+  // Mutations always check the remote copy so another instance's upload is
+  // never clobbered by a stale local snapshot. Reads check at most every 2s
+  // so a freshly uploaded book shows up on every instance quickly.
+  if (!force && now - lastCheckAt < 2000) return;
   lastCheckAt = now;
   try {
     const meta = await blob.head(DB_BLOB_KEY);
@@ -172,7 +186,7 @@ const isMutation = (sql) => MUTATION.test(sql);
 
 async function rawExec(sql) {
   if (cloud) return cloud.executeMultiple(sql);
-  if (isMutation(sql)) await refreshIfStale();
+  if (isMutation(sql)) await refreshIfStale(true);
   const out = sqlite.exec(sql);
   await persistAfterWrite();
   return out;
@@ -183,6 +197,7 @@ async function rawAll(sql, params) {
     const rs = await cloud.execute({ sql, args: params });
     return rs.rows;
   }
+  await refreshIfStale();
   return sqlite.prepare(sql).all(...params);
 }
 
@@ -191,12 +206,13 @@ async function rawGet(sql, params) {
     const rs = await cloud.execute({ sql, args: params });
     return rs.rows[0]; // undefined when no row, like node:sqlite
   }
+  await refreshIfStale();
   return sqlite.prepare(sql).get(...params);
 }
 
 async function rawRun(sql, params) {
   if (cloud) return cloud.execute({ sql, args: params });
-  if (isMutation(sql)) await refreshIfStale();
+  if (isMutation(sql)) await refreshIfStale(true);
   const out = sqlite.prepare(sql).run(...params);
   await persistAfterWrite();
   return out;

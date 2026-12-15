@@ -210,10 +210,20 @@ async function init() {
   downloadLink.href = fileUrl;
   downloadLink.setAttribute('download', book.original_filename);
 
-  if (book.format === 'pdf') renderPdf(fileUrl);
-  else if (book.format === 'epub') renderEpub(fileUrl);
-  else if (book.format === 'txt') renderTxt(fileUrl);
-  else renderMobiFallback();
+  try {
+    if (book.format === 'pdf') await renderPdf(fileUrl);
+    else if (book.format === 'epub') await renderEpub(fileUrl);
+    else if (book.format === 'txt') await renderTxt(fileUrl);
+    else if (['mobi', 'prc', 'azw'].includes(book.format)) await renderMobi(fileUrl);
+    else renderMobiFallback();
+  } catch (err) {
+    console.error('Reader failed:', err);
+    if (['mobi', 'prc', 'azw'].includes(book.format)) {
+      renderMobiFallback(err && err.message);
+    } else {
+      showReaderError(book.format, err);
+    }
+  }
 
   // Load rating
   loadRating();
@@ -221,6 +231,27 @@ async function init() {
   // Load bookmarks and stats
   loadBookmarks();
   loadReadingStats();
+}
+
+function showReaderError(format, err) {
+  const viewId = format === 'pdf' ? 'pdf-view' : format === 'epub' ? 'epub-view' : 'txt-view';
+  const view = document.getElementById(viewId);
+  view.style.display = 'block';
+  view.innerHTML = `<div class="mobi-fallback" style="display:block;">
+    <h2>Couldn't open this ${escapeHtml(String(format || '').toUpperCase())} file</h2>
+    <p>${escapeHtml((err && err.message) || 'Something went wrong while loading the file.')} You can still use the Download button to save it.</p>
+  </div>`;
+}
+
+function decodeTextBuffer(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  }
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 // ---------------- PDF ----------------
@@ -232,6 +263,7 @@ function getPdfScale() {
 }
 
 async function renderPdf(fileUrl) {
+  if (!window.pdfjsLib) throw new Error('PDF viewer library could not be loaded.');
   const view = document.getElementById('pdf-view');
   const footer = document.getElementById('pdf-footer');
   view.style.display = 'block';
@@ -310,11 +342,16 @@ async function renderPdf(fileUrl) {
 
 // ---------------- EPUB ----------------
 async function renderEpub(fileUrl) {
+  if (typeof window.ePub !== 'function') throw new Error('EPUB viewer library could not be loaded.');
   const view = document.getElementById('epub-view');
   view.style.display = 'block';
 
+  const res = await fetch(fileUrl);
+  if (!res.ok) throw new Error('Could not download the EPUB file.');
+  const arrayBuffer = await res.arrayBuffer();
+
   const isMobile = window.innerWidth <= 640;
-  const book = ePub(fileUrl);
+  const book = window.ePub(arrayBuffer);
   const rendition = book.renderTo(view, {
     width: '100%',
     height: '100%',
@@ -366,10 +403,15 @@ async function renderEpub(fileUrl) {
 
 // ---------------- TXT ----------------
 async function renderTxt(fileUrl) {
+  const res = await fetch(fileUrl);
+  if (!res.ok) throw new Error('Could not download the text file.');
+  const text = decodeTextBuffer(await res.arrayBuffer());
+  displayPlainText(text);
+}
+
+async function displayPlainText(text) {
   const view = document.getElementById('txt-view');
   view.style.display = 'block';
-  const res = await fetch(fileUrl);
-  const text = await res.text();
   view.textContent = text;
 
   const savedLocation = await getSavedProgress();
@@ -402,9 +444,24 @@ async function renderTxt(fileUrl) {
   };
 }
 
-// ---------------- MOBI fallback ----------------
-function renderMobiFallback() {
-  document.getElementById('mobi-fallback').style.display = 'block';
+// ---------------- MOBI ----------------
+async function renderMobi(fileUrl) {
+  if (typeof window.parseMobiToText !== 'function') {
+    throw new Error('The in-browser MOBI reader could not be loaded.');
+  }
+  const res = await fetch(fileUrl);
+  if (!res.ok) throw new Error('Could not download the MOBI file.');
+  const text = window.parseMobiToText(await res.arrayBuffer());
+  displayPlainText(text);
+}
+
+function renderMobiFallback(message) {
+  const el = document.getElementById('mobi-fallback');
+  if (message) {
+    const msg = document.getElementById('mobi-fallback-msg');
+    if (msg) msg.textContent = `${message} You can still download it and open it in your e-reader app of choice.`;
+  }
+  el.style.display = 'block';
 }
 
 // ---------------- Rating ----------------

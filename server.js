@@ -57,7 +57,7 @@ app.use(passport.session());
 // Basic abuse protection on upload/report endpoints.
 const uploadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: 100,
   message: { error: 'Too many uploads from this address. Please try again later.' },
 });
 app.use('/api/books/upload', uploadLimiter);
