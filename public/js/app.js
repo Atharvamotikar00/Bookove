@@ -149,14 +149,14 @@ function renderBooks(books) {
       // Book-open animation
       card.classList.add('book-opening');
       setTimeout(() => {
-        window.location.href = `reader.html?id=${book.id}`;
+        window.location.href = `book.html?id=${book.id}`;
       }, 400);
     });
     card.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         card.classList.add('book-opening');
         setTimeout(() => {
-          window.location.href = `reader.html?id=${book.id}`;
+          window.location.href = `book.html?id=${book.id}`;
         }, 400);
       }
     });
@@ -217,7 +217,7 @@ async function loadTrendingRibbon() {
     }
     // Duplicate the items for seamless loop
     const items = books.map(b =>
-      `<a href="reader.html?id=${b.id}" class="trending-item">${escapeHtml(b.title)} <span class="trending-reads">${b.read_count || 0} reads</span></a>`
+      `<a href="book.html?id=${b.id}" class="trending-item">${escapeHtml(b.title)} <span class="trending-reads">${b.read_count || 0} reads</span></a>`
     ).join('');
     trendingTrack.innerHTML = items + items;
   } catch {
@@ -305,7 +305,7 @@ async function loadRecommended() {
 
       card.addEventListener('click', () => {
         card.classList.add('book-opening');
-        setTimeout(() => { window.location.href = `reader.html?id=${book.id}`; }, 400);
+        setTimeout(() => { window.location.href = `book.html?id=${book.id}`; }, 400);
       });
 
       recommendedGrid.appendChild(card);
@@ -378,7 +378,7 @@ async function loadHighlyRated() {
 
       card.addEventListener('click', () => {
         card.classList.add('book-opening');
-        setTimeout(() => { window.location.href = `reader.html?id=${book.id}`; }, 400);
+        setTimeout(() => { window.location.href = `book.html?id=${book.id}`; }, 400);
       });
 
       highlyRatedGrid.appendChild(card);

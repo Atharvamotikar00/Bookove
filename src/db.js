@@ -267,6 +267,8 @@ const SCHEMA = `
     uploader_profile_url TEXT DEFAULT '',
     rights_attested INTEGER NOT NULL DEFAULT 0,
     is_public_domain INTEGER NOT NULL DEFAULT 0,
+    share_with_others INTEGER NOT NULL DEFAULT 1,
+    written_by_me INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'visible',
     file_size INTEGER DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -320,6 +322,31 @@ const SCHEMA = `
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (book_id) REFERENCES books(id)
   );
+
+  CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    user_avatar TEXT DEFAULT '',
+    rating INTEGER,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(book_id, user_id),
+    FOREIGN KEY (book_id) REFERENCES books(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS review_replies (
+    id TEXT PRIMARY KEY,
+    review_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    user_avatar TEXT DEFAULT '',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (review_id) REFERENCES reviews(id)
+  );
 `;
 
 async function tableColumns(table) {
@@ -367,6 +394,14 @@ const ready = (async () => {
     if (!names.includes('genres')) {
       await rawRun(`ALTER TABLE books ADD COLUMN genres TEXT DEFAULT '[]'`, []);
       console.log('✅ Added genres column to books table');
+    }
+    if (!names.includes('share_with_others')) {
+      await rawRun(`ALTER TABLE books ADD COLUMN share_with_others INTEGER NOT NULL DEFAULT 1`, []);
+      console.log('✅ Added share_with_others column to books table');
+    }
+    if (!names.includes('written_by_me')) {
+      await rawRun(`ALTER TABLE books ADD COLUMN written_by_me INTEGER NOT NULL DEFAULT 0`, []);
+      console.log('✅ Added written_by_me column to books table');
     }
   } catch (_) {}
 

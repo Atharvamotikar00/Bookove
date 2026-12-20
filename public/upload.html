@@ -104,15 +104,20 @@
       <input type="hidden" id="selected-genres" name="genres" value="[]" />
     </div>
 
-    <label class="checkbox-row">
-      <input type="checkbox" id="isPublicDomain" name="isPublicDomain" />
-      <span><strong>This book is in the public domain</strong> — its copyright has expired or it was never copyrighted.</span>
-    </label>
-
-    <label class="checkbox-row">
-      <input type="checkbox" id="rightsAttested" name="rightsAttested" />
-      <span><strong>I own the rights to this book, or have permission to share it publicly</strong> — e.g. it's my own writing, or I'm the rights holder.</span>
-    </label>
+    <div class="field">
+      <label>Book tags</label>
+      <label class="tag-check">
+        <input type="checkbox" id="shareWithOthers" name="shareWithOthers" />
+        <span class="tag-check-box" aria-hidden="true">✓</span>
+        <span class="tag-check-label">I would like to share this book with other readers</span>
+      </label>
+      <label class="tag-check">
+        <input type="checkbox" id="writtenByMe" name="writtenByMe" />
+        <span class="tag-check-box" aria-hidden="true">✓</span>
+        <span class="tag-check-label">This book is written by me <span class="tag-check-optional">(optional)</span></span>
+      </label>
+      <div class="hint">Tick the first tag to put the book on the public shelf. The second tag is optional and only shows other readers that you wrote it.</div>
+    </div>
 
     <button type="submit" class="btn btn-brass">Add to shelf</button>
     <div id="form-msg" class="form-msg"></div>

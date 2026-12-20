@@ -268,6 +268,7 @@ async function renderPdf(fileUrl) {
   const footer = document.getElementById('pdf-footer');
   view.style.display = 'block';
   footer.style.display = 'flex';
+  view.classList.add('pdf-view');
 
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -282,19 +283,41 @@ async function renderPdf(fileUrl) {
   const savedLocation = await getSavedProgress();
   let currentPage = savedLocation ? Math.min(parseInt(savedLocation, 10) || 1, pdf.numPages) : 1;
 
+  // Render each page at the screen's pixel density. Without this the canvas is
+  // rasterised at CSS resolution and upscaled on high-DPI/retina displays,
+  // which is what made PDFs look washed out and blurry.
+  const pixelRatio = () => Math.min(window.devicePixelRatio || 1, 3);
+  let renderToken = 0;
+  let resizeTimer = null;
+
   async function renderPage(num) {
-    view.innerHTML = '';
+    const token = ++renderToken;
     const page = await pdf.getPage(num);
     const scale = getPdfScale();
-    const viewport = page.getViewport({ scale });
+    const dpr = pixelRatio();
+    const cssViewport = page.getViewport({ scale });
+    const renderViewport = page.getViewport({ scale: scale * dpr });
+
     const canvas = document.createElement('canvas');
     canvas.className = 'pdf-page-canvas';
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    canvas.dataset.page = String(num);
+    canvas.width = Math.floor(renderViewport.width);
+    canvas.height = Math.floor(renderViewport.height);
+    canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+    canvas.style.height = `${Math.floor(cssViewport.height)}px`;
     canvas.style.maxWidth = '100%';
-    canvas.style.height = 'auto';
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+
+    // A newer page was requested while this one was rendering — drop it.
+    if (token !== renderToken) return;
+
+    view.innerHTML = '';
     view.appendChild(canvas);
-    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
     currentPage = num;
     slider.value = num;
@@ -328,6 +351,13 @@ async function renderPdf(fileUrl) {
       if (dx < 0) goNext(); else goPrev();
     }
   }, { passive: true });
+
+  // Re-rasterise at the new size/density so resizing or moving the window to
+  // another monitor never leaves the page stretched and soft.
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => renderPage(currentPage), 250);
+  });
 
   renderPage(currentPage);
   

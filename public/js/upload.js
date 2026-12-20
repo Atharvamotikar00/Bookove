@@ -26,11 +26,11 @@ form.addEventListener('submit', async (e) => {
   msgEl.textContent = '';
   msgEl.className = 'form-msg';
 
-  const isPublicDomain = document.getElementById('isPublicDomain').checked;
-  const rightsAttested = document.getElementById('rightsAttested').checked;
+  const shareWithOthers = document.getElementById('shareWithOthers').checked;
+  const writtenByMe = document.getElementById('writtenByMe').checked;
 
-  if (!isPublicDomain && !rightsAttested) {
-    msgEl.textContent = 'Please confirm the public-domain or rights checkbox before uploading.';
+  if (!shareWithOthers) {
+    msgEl.textContent = 'Please tick "I would like to share this book with other readers" before uploading.';
     msgEl.className = 'form-msg error';
     return;
   }
@@ -59,8 +59,8 @@ form.addEventListener('submit', async (e) => {
   formData.append('title', document.getElementById('title').value);
   formData.append('author', document.getElementById('author').value);
   formData.append('description', document.getElementById('description').value);
-  formData.append('isPublicDomain', isPublicDomain);
-  formData.append('rightsAttested', rightsAttested);
+  formData.append('shareWithOthers', shareWithOthers);
+  formData.append('writtenByMe', writtenByMe);
   formData.append('genres', document.getElementById('selected-genres').value);
   formData.append('language', document.getElementById('language').value);
 

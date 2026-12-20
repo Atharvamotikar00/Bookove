@@ -122,10 +122,10 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 
   const { title, author, description, genres, language } = req.body;
   // Multipart form fields arrive as strings, so "false" would otherwise be
-  // truthy. Normalise the two consent checkboxes explicitly.
+  // truthy. Normalise the upload tags explicitly.
   const toBool = (v) => v === true || v === 'true' || v === 'on' || v === '1' || v === 1;
-  const isPublicDomain = toBool(req.body.isPublicDomain);
-  const rightsAttested = toBool(req.body.rightsAttested);
+  const shareWithOthers = toBool(req.body.shareWithOthers);
+  const writtenByMe = toBool(req.body.writtenByMe);
 
   if (!req.file) {
     return res.status(400).json({ error: 'No file provided.' });
@@ -136,10 +136,10 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     return res.status(400).json({ error: 'Title is required.' });
   }
 
-  if (!isPublicDomain && !rightsAttested) {
+  if (!shareWithOthers) {
     // Clean up uploaded file
     try { fs.unlinkSync(req.file.path); } catch (_) {}
-    return res.status(400).json({ error: 'You must confirm public domain or rights ownership.' });
+    return res.status(400).json({ error: 'Please confirm you\'d like to share this book with other readers.' });
   }
 
   // Determine format from extension
@@ -200,8 +200,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 
   try {
     await db.prepare(
-      `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain, file_size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain, share_with_others, written_by_me, file_size)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       bookId,
       title.trim(),
@@ -215,8 +215,10 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       user.id,
       user.username,
       user.avatar_url || '',
-      rightsAttested ? 1 : 0,
-      isPublicDomain ? 1 : 0,
+      writtenByMe ? 1 : 0,
+      0,
+      shareWithOthers ? 1 : 0,
+      writtenByMe ? 1 : 0,
       req.file.size || 0
     );
   } catch (err) {
@@ -260,6 +262,10 @@ router.delete('/:id', async (req, res) => {
   await db.prepare(`DELETE FROM bookmarks WHERE book_id = ?`).run(req.params.id);
   await db.prepare(`DELETE FROM reading_stats WHERE book_id = ?`).run(req.params.id);
   await db.prepare(`DELETE FROM ratings WHERE book_id = ?`).run(req.params.id);
+  await db.prepare(
+    `DELETE FROM review_replies WHERE review_id IN (SELECT id FROM reviews WHERE book_id = ?)`
+  ).run(req.params.id);
+  await db.prepare(`DELETE FROM reviews WHERE book_id = ?`).run(req.params.id);
   await db.prepare(`DELETE FROM books WHERE id = ?`).run(req.params.id);
 
   res.json({ ok: true });
@@ -422,6 +428,137 @@ router.get('/:id/stats/:clientId', async (req, res) => {
     totalTime: row ? row.total_time : 0,
     lastLocation: row ? row.location : ''
   });
+});
+
+// --- Reviews + replies ------------------------------------------------------
+
+const REVIEW_MAX = 2000;
+const REPLY_MAX = 1000;
+
+async function loadReviews(bookId) {
+  const reviews = await db.prepare(
+    `SELECT id, book_id, user_id, user_name, user_avatar, rating, body, created_at, updated_at
+     FROM reviews WHERE book_id = ? ORDER BY created_at DESC`
+  ).all(bookId);
+
+  const replies = await db.prepare(
+    `SELECT rr.id, rr.review_id, rr.user_id, rr.user_name, rr.user_avatar, rr.body, rr.created_at
+     FROM review_replies rr
+     JOIN reviews r ON r.id = rr.review_id
+     WHERE r.book_id = ? ORDER BY rr.created_at ASC`
+  ).all(bookId);
+
+  return reviews.map((r) => ({
+    ...r,
+    replies: replies.filter((p) => p.review_id === r.id),
+  }));
+}
+
+router.get('/:id/reviews', async (req, res) => {
+  const book = await db.prepare(`SELECT id FROM books WHERE id = ?`).get(req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found.' });
+  res.json(await loadReviews(req.params.id));
+});
+
+// Create or update the signed-in reader's review for a book.
+router.post('/:id/reviews', async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Please sign in to write a review.' });
+  }
+  const book = await db.prepare(`SELECT id FROM books WHERE id = ?`).get(req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found.' });
+
+  const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+  if (!body) return res.status(400).json({ error: 'Please write something before posting.' });
+  if (body.length > REVIEW_MAX) {
+    return res.status(400).json({ error: `Reviews can be at most ${REVIEW_MAX} characters.` });
+  }
+
+  let rating = req.body.rating === undefined || req.body.rating === null || req.body.rating === ''
+    ? null
+    : parseInt(req.body.rating, 10);
+  if (rating !== null && (isNaN(rating) || rating < 1 || rating > 5)) rating = null;
+
+  const id = crypto.randomUUID();
+  await db.prepare(
+    `INSERT INTO reviews (id, book_id, user_id, user_name, user_avatar, rating, body)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(book_id, user_id) DO UPDATE SET
+       body = excluded.body,
+       rating = excluded.rating,
+       user_name = excluded.user_name,
+       user_avatar = excluded.user_avatar,
+       updated_at = datetime('now')`
+  ).run(
+    id,
+    req.params.id,
+    req.user.id,
+    req.user.username,
+    req.user.avatar_url || '',
+    rating,
+    body
+  );
+
+  // Keep the book's star rating in sync with the review rating.
+  if (rating !== null) {
+    await db.prepare(
+      `INSERT INTO ratings (id, book_id, client_id, rating)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(book_id, client_id) DO UPDATE SET rating = excluded.rating, created_at = datetime('now')`
+    ).run(crypto.randomUUID(), req.params.id, req.user.id, rating);
+  }
+
+  res.status(201).json({ ok: true, reviews: await loadReviews(req.params.id) });
+});
+
+// Reply to a review.
+router.post('/:id/reviews/:reviewId/replies', async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Please sign in to reply to a review.' });
+  }
+
+  const review = await db.prepare(
+    `SELECT id FROM reviews WHERE id = ? AND book_id = ?`
+  ).get(req.params.reviewId, req.params.id);
+  if (!review) return res.status(404).json({ error: 'Review not found.' });
+
+  const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+  if (!body) return res.status(400).json({ error: 'Please write a reply first.' });
+  if (body.length > REPLY_MAX) {
+    return res.status(400).json({ error: `Replies can be at most ${REPLY_MAX} characters.` });
+  }
+
+  await db.prepare(
+    `INSERT INTO review_replies (id, review_id, user_id, user_name, user_avatar, body)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(
+    crypto.randomUUID(),
+    req.params.reviewId,
+    req.user.id,
+    req.user.username,
+    req.user.avatar_url || '',
+    body
+  );
+
+  res.status(201).json({ ok: true, reviews: await loadReviews(req.params.id) });
+});
+
+// Delete your own review (and its replies).
+router.delete('/:id/reviews/:reviewId', async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Please sign in to manage your review.' });
+  }
+  const review = await db.prepare(
+    `SELECT id, user_id FROM reviews WHERE id = ? AND book_id = ?`
+  ).get(req.params.reviewId, req.params.id);
+  if (!review) return res.status(404).json({ error: 'Review not found.' });
+  if (review.user_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only delete your own review.' });
+  }
+
+  await db.prepare(`DELETE FROM review_replies WHERE review_id = ?`).run(review.id);
+  await db.prepare(`DELETE FROM reviews WHERE id = ?`).run(review.id);
+  res.json({ ok: true, reviews: await loadReviews(req.params.id) });
 });
 
 // --- Books by a specific user ---------------------------------------------

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Book — Bookove</title>
+<link rel="stylesheet" href="css/style.css" />
+<script>if(localStorage.getItem('bookove-theme')==='dark'||(!localStorage.getItem('bookove-theme')&&matchMedia('(prefers-color-scheme:dark)').matches))document.documentElement.classList.add('dark')</script>
+</head>
+<body class="book-detail-page">
+
+<header class="site-header">
+  <a href="index.html" class="wordmark"><img src="images/logo.png" alt="Bookove" class="logo-img" /></a>
+  <nav class="site-nav" id="site-nav">
+    <a href="index.html">Shelf</a>
+    <a href="upload.html">Upload</a>
+  </nav>
+</header>
+
+<main class="book-detail" id="book-detail">
+  <a href="index.html" class="card-back-link">← Back to the shelf</a>
+
+  <div class="book-detail-loading empty-state" id="book-loading">Opening the book…</div>
+
+  <div class="book-detail-content" id="book-detail-content" style="display:none;">
+    <section class="book-detail-top">
+      <div class="book-detail-cover" id="book-cover" aria-hidden="true">
+        <div class="book-card-rays" id="book-cover-rays"></div>
+        <div class="book-card-halftone"></div>
+        <div class="book-detail-cover-label" id="book-cover-label"></div>
+      </div>
+
+      <div class="book-detail-meta">
+        <span class="book-card-format" id="book-format"></span>
+        <h1 class="book-detail-title" id="book-title"></h1>
+        <p class="book-detail-author" id="book-author"></p>
+
+        <div class="book-card-genres" id="book-genres"></div>
+
+        <div class="book-detail-facts">
+          <span class="book-detail-fact" id="book-rating-summary">No ratings yet</span>
+          <span class="book-detail-fact" id="book-size"></span>
+          <span class="book-detail-fact" id="book-added"></span>
+        </div>
+
+        <div class="book-detail-tags" id="book-tags"></div>
+
+        <div class="book-detail-uploader" id="book-uploader"></div>
+
+        <div class="book-detail-actions">
+          <a class="btn btn-brass" id="read-btn" href="#">Read this book</a>
+          <a class="btn btn-ghost" id="download-btn" href="#">Download</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-detail-section">
+      <h2 class="book-detail-heading">Summary</h2>
+      <p class="book-summary" id="book-summary"></p>
+    </section>
+
+    <section class="book-detail-section" id="reviews-section">
+      <h2 class="book-detail-heading">Reader reviews <span class="review-count" id="review-count"></span></h2>
+
+      <div class="review-compose" id="review-compose" style="display:none;">
+        <h3 class="review-compose-title" id="review-compose-title">Write a review</h3>
+        <p class="review-compose-hint" id="review-compose-hint">Tell other readers what you thought. You can update your review any time.</p>
+
+        <div class="review-stars" id="review-stars" role="group" aria-label="Your rating (optional)">
+          <button type="button" class="review-star" data-star="1" aria-label="1 star">★</button>
+          <button type="button" class="review-star" data-star="2" aria-label="2 stars">★</button>
+          <button type="button" class="review-star" data-star="3" aria-label="3 stars">★</button>
+          <button type="button" class="review-star" data-star="4" aria-label="4 stars">★</button>
+          <button type="button" class="review-star" data-star="5" aria-label="5 stars">★</button>
+          <button type="button" class="review-clear-rating" id="review-clear-rating" title="Clear rating">Clear</button>
+        </div>
+
+        <textarea id="review-body" class="review-textarea" maxlength="2000" placeholder="What did you think of this book?"></textarea>
+
+        <div class="review-compose-footer">
+          <button type="button" class="btn btn-brass" id="review-submit">Post review</button>
+          <span class="form-msg" id="review-msg"></span>
+        </div>
+      </div>
+
+      <div class="review-signin-notice" id="review-signin-notice" style="display:none;">
+        <p><strong>Want to leave a review?</strong> Sign in so other readers know who wrote it — and so you can reply to theirs.</p>
+        <a class="btn btn-brass" href="get-started.html">Sign in to review</a>
+      </div>
+
+      <div class="reviews-list" id="reviews-list">
+        <p class="empty-state">Loading reviews…</p>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="js/profile-card.js"></script>
+<script src="js/auth-nav.js"></script>
+<script src="js/theme-toggle.js"></script>
+<script src="js/book.js"></script>
+<script src="js/audio-helper.js"></script>
+</body>
+</html>
