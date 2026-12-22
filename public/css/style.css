@@ -52,6 +52,9 @@ html.dark {
   --accent-dark: #cccccc;
   --danger: #ff4444;
   --success: #44bb44;
+  /* Long-form reading text has to stay light on the dark page; the base
+     palette keeps it near-black for the light theme. */
+  --text-reading: #e6e6e6;
 }
 html.dark body {
   background: var(--bg);
@@ -155,7 +158,7 @@ html.dark .btn-ghost {
 }
 html.dark #txt-view {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--text-reading);
   border-color: var(--ink);
 }
 html.dark #epub-view,

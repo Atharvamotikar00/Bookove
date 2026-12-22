@@ -371,6 +371,34 @@ async function renderPdf(fileUrl) {
 }
 
 // ---------------- EPUB ----------------
+// EPUB chapters render inside an iframe that ships its own stylesheet, so dark
+// mode has to be painted into each chapter document too — otherwise the book's
+// black text stays black on the dark page. The light entry clears those rules.
+const EPUB_DARK_CSS = `
+  html, body { background: #16213e !important; }
+  body, body * { color: #e6e6e6 !important; }
+  body a, body a * { color: #9ecbff !important; }
+`;
+const EPUB_LIGHT_CSS = '/* bookove: light theme, book defaults apply */';
+
+function epubThemeCss() {
+  return document.documentElement.classList.contains('dark') ? EPUB_DARK_CSS : EPUB_LIGHT_CSS;
+}
+
+function applyEpubTheme(rendition) {
+  let contents = [];
+  try {
+    contents = rendition.getContents();
+  } catch {
+    return;
+  }
+  contents.forEach((content) => {
+    try {
+      content.addStylesheetCss(epubThemeCss(), 'bookove-reading-theme');
+    } catch {}
+  });
+}
+
 async function renderEpub(fileUrl) {
   if (typeof window.ePub !== 'function') throw new Error('EPUB viewer library could not be loaded.');
   const view = document.getElementById('epub-view');
@@ -388,8 +416,23 @@ async function renderEpub(fileUrl) {
     spread: isMobile ? 'none' : 'auto'
   });
 
+  // Paint the current theme into every chapter document as it loads.
+  rendition.hooks.content.register((contents) => {
+    try {
+      contents.addStylesheetCss(epubThemeCss(), 'bookove-reading-theme');
+    } catch {}
+  });
+
+  // Re-paint when the reader flips between light and dark mode mid-book.
+  new MutationObserver(() => applyEpubTheme(rendition)).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
+
   const savedLocation = await getSavedProgress();
   await rendition.display(savedLocation || undefined);
+  applyEpubTheme(rendition);
+  rendition.on('rendered', () => applyEpubTheme(rendition));
 
   rendition.on('relocated', (location) => {
     saveProgress(location.start.cfi);
