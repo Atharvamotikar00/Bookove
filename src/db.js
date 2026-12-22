@@ -166,8 +166,12 @@ async function pullFromBlob() {
 
 /** Rows in the local copy, used to spot a database that is empty by accident. */
 function localUserCount() {
+  return localCount('users');
+}
+
+function localCount(table) {
   try {
-    return sqlite ? Number(sqlite.prepare('SELECT COUNT(*) AS c FROM users').get().c) || 0 : 0;
+    return sqlite ? Number(sqlite.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c) || 0 : 0;
   } catch (_) {
     return 0;
   }
@@ -270,6 +274,10 @@ function pushToBlob() {
         } catch (_) {
           remoteStamp = stampOf(meta);
         }
+        console.log(
+          '⬆️  Database uploaded (users=' + localUserCount() +
+            ', reviews=' + localCount('reviews') + ', ' + payload.length + ' bytes)'
+        );
         return;
       } catch (err) {
         lastErr = err;
