@@ -91,6 +91,10 @@ let dirty = false; // local writes not yet pushed
 let lastCheckAt = 0;
 let booted = false;
 let writeInProgress = false; // a mutation/push is running — never pull over it
+// Set when the stored database exists but could not be read (wrong key, broken
+// object, network). Such an instance must never push, or it would replace the
+// real database with the empty one it started from.
+let pullFailed = false;
 
 /**
  * Read the persisted database straight from origin storage.
@@ -151,8 +155,21 @@ async function pullFromBlob() {
       console.log('ℹ️  No persisted database in Blob yet — starting fresh');
       return false;
     }
-    console.warn('⚠️  Could not load database from Blob:', err.message);
+    pullFailed = true;
+    console.warn(
+      '⚠️  Could not load the stored database:', err.message,
+      '— this instance will not write to storage.'
+    );
     return false;
+  }
+}
+
+/** Rows in the local copy, used to spot a database that is empty by accident. */
+function localUserCount() {
+  try {
+    return sqlite ? Number(sqlite.prepare('SELECT COUNT(*) AS c FROM users').get().c) || 0 : 0;
+  } catch (_) {
+    return 0;
   }
 }
 
@@ -161,6 +178,29 @@ let pushQueue = Promise.resolve();
 /** Encrypt + upload the local database. Serialized so writes never interleave. */
 function pushToBlob() {
   pushQueue = pushQueue.catch(() => {}).then(async () => {
+    if (pullFailed) {
+      console.warn('⚠️  Skipping database upload: the stored copy could not be read at startup.');
+      return;
+    }
+
+    // Never overwrite a stored database with an empty one. A store that already
+    // holds a database with accounts must not be replaced by a blank file — that
+    // is what a failed pull looks like, and it would wipe every user and book.
+    let remoteExists = false;
+    try {
+      await blob.head(DB_BLOB_KEY);
+      remoteExists = true;
+    } catch (err) {
+      if (!isNotFound(err)) {
+        console.warn('⚠️  Skipping database upload: storage could not be reached (', err.message, ').');
+        return;
+      }
+    }
+    if (remoteExists && localUserCount() === 0) {
+      console.warn('⚠️  Skipping database upload: refusing to replace the stored database with an empty one.');
+      return;
+    }
+
     const plain = fs.readFileSync(DB_PATH);
     const payload = encrypt(plain);
     let lastErr;
