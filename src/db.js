@@ -175,6 +175,55 @@ function localUserCount() {
 
 let pushQueue = Promise.resolve();
 
+// --- cross-instance write lock ---------------------------------------------
+// Each request can land on a different lambda, and two lambdas writing at once
+// would each upload a snapshot missing the other's row (last write wins, one
+// change lost). A blob created with allowOverwrite:false is an atomic "only if
+// absent" create, so it makes a usable lock between instances.
+const LOCK_KEY = `${DB_BLOB_KEY}.lock`;
+const LOCK_TIMEOUT_MS = parseInt(process.env.DB_LOCK_TIMEOUT_MS, 10) || 12000;
+const LOCK_STALE_MS = 20000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function acquireLock() {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      await blob.put(LOCK_KEY, String(Date.now()), {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: 'text/plain',
+      });
+      return true;
+    } catch (_) {
+      // Someone holds it. Break it only when it looks abandoned (crashed lambda).
+      try {
+        const meta = await blob.head(LOCK_KEY);
+        const heldSince = Date.parse(meta.uploadedAt || '') || 0;
+        if (heldSince && Date.now() - heldSince > LOCK_STALE_MS) {
+          await blob.del(LOCK_KEY);
+          continue;
+        }
+      } catch (_) {
+        // Lock vanished between the put and the head — retry straight away.
+        continue;
+      }
+      await sleep(120 + Math.floor(Math.random() * 220));
+    }
+  }
+  return false;
+}
+
+async function releaseLock() {
+  try {
+    await blob.del(LOCK_KEY);
+  } catch (_) {
+    // A leftover lock is broken by the staleness check above.
+  }
+}
+
 /** Encrypt + upload the local database. Serialized so writes never interleave. */
 function pushToBlob() {
   pushQueue = pushQueue.catch(() => {}).then(async () => {
@@ -237,8 +286,9 @@ function pushToBlob() {
  * last synced — keeps stale instances from clobbering newer data. Throttled
  * so a burst of writes only checks once.
  */
-async function refreshIfStale(force = false) {
-  if (!useBlob || dirty || writeInProgress) return;
+async function refreshIfStale(force = false, forcePull = false) {
+  if (!useBlob || writeInProgress) return;
+  if (dirty && !forcePull) return;
   const now = Date.now();
   // Mutations always check the remote copy so another instance's upload is
   // never clobbered by a stale local snapshot. Reads check at most every 2s
@@ -249,14 +299,25 @@ async function refreshIfStale(force = false) {
     const meta = await blob.head(DB_BLOB_KEY);
     const stamp = stampOf(meta);
     if (remoteStamp && stamp && stamp === remoteStamp) return;
-    fs.writeFileSync(DB_PATH, decrypt(await downloadDb(meta)));
-    remoteStamp = stamp;
-    try { sqlite.close(); } catch (_) {}
-    openSqlite();
+    await replaceFromBlob(meta);
     console.log('🔄 Refreshed database from Blob (another instance wrote)');
   } catch (err) {
     if (!isNotFound(err)) console.warn('⚠️  Blob refresh failed:', err.message);
   }
+}
+
+/** Replace the local copy with the stored one, whatever its version. */
+async function pullOverwrite() {
+  const meta = await blob.head(DB_BLOB_KEY);
+  await replaceFromBlob(meta);
+}
+
+async function replaceFromBlob(meta) {
+  fs.writeFileSync(DB_PATH, decrypt(await downloadDb(meta)));
+  remoteStamp = stampOf(meta);
+  dirty = false;
+  try { sqlite.close(); } catch (_) {}
+  openSqlite();
 }
 
 async function persistAfterWrite() {
@@ -264,9 +325,71 @@ async function persistAfterWrite() {
   dirty = true;
   try {
     await pushToBlob();
+    return true;
   } catch (err) {
     console.warn('⚠️  Could not persist database to Blob:', err.message);
+    return false;
   }
+}
+
+// Statements applied locally while another instance held the lock. They are
+// replayed onto the freshly pulled copy before the retry upload, so neither
+// side's change is lost.
+const pendingWrites = [];
+
+function replayPendingWrites() {
+  if (!pendingWrites.length) return 0;
+  let replayed = 0;
+  for (const write of pendingWrites.splice(0)) {
+    try {
+      sqlite.prepare(write.sql).run(...write.params);
+      replayed += 1;
+    } catch (err) {
+      console.warn('⚠️  Could not replay a queued database change:', err.message);
+    }
+  }
+  return replayed;
+}
+
+let retryTimer = null;
+let retryAttempt = 0;
+
+/**
+ * Retry an upload that could not run while another instance held the lock.
+ * Uploading without the lock would overwrite whatever that instance just
+ * saved, so the change waits and is then merged onto the stored copy.
+ */
+function scheduleRetryPush() {
+  if (retryTimer) return;
+  retryAttempt += 1;
+  const delay = Math.min(500 * 2 ** (retryAttempt - 1), 10000);
+  if (retryAttempt > 6) {
+    console.warn('⚠️  Giving up on the pending database upload; the next write will retry.');
+    retryAttempt = 0;
+    return;
+  }
+  retryTimer = setTimeout(async () => {
+    retryTimer = null;
+    const locked = await acquireLock();
+    if (!locked) return scheduleRetryPush();
+    try {
+      // Take the current stored copy, re-apply what we changed while waiting,
+      // then upload the merged result.
+      await pullOverwrite();
+      const replayed = replayPendingWrites();
+      if (replayed > 0) {
+        await pushToBlob();
+        console.log('✅ Uploaded', replayed, 'queued database change(s)');
+        retryAttempt = 0;
+      }
+    } catch (err) {
+      console.warn('⚠️  Pending database upload failed:', err.message);
+      scheduleRetryPush();
+    } finally {
+      await releaseLock();
+    }
+  }, delay);
+  if (retryTimer.unref) retryTimer.unref();
 }
 
 const MUTATION = /^\s*(insert|update|delete|replace|create|alter|drop)\b/i;
@@ -274,18 +397,34 @@ const isMutation = (sql) => MUTATION.test(sql);
 
 // --- raw drivers (bypass the boot gate; used by the boot sequence itself) ---
 
-async function localWrite(apply) {
-  // Pull the newest remote copy first, then hold the critical section until the
-  // push finishes: nothing else in this process may pull a database copy while
-  // the write is in flight, or it would overwrite the row we just inserted.
-  await refreshIfStale(true);
-  writeInProgress = true;
+async function localWrite(apply, record) {
+  // Serialise every write across instances, then pull the newest remote copy
+  // inside the lock. Without the lock two lambdas could each upload a snapshot
+  // that predates the other's insert, silently dropping one of them.
+  const locked = useBlob ? await acquireLock() : false;
+  let unsynced = false;
   try {
+    // Pull the newest remote copy now that nobody else can be writing, then hold
+    // the critical section until the push finishes so nothing overwrites the
+    // row we just inserted.
+    await refreshIfStale(true);
+    writeInProgress = true;
     const out = await apply();
-    await persistAfterWrite();
+    if (useBlob && !locked) {
+      // Another instance is mid-write. Uploading now would clobber its row, so
+      // keep the change locally and try again once the lock frees up.
+      dirty = true;
+      unsynced = true;
+      if (record) pendingWrites.push(record);
+      console.warn('⚠️  Database busy; queued this change for upload.');
+    } else {
+      await persistAfterWrite();
+    }
     return out;
   } finally {
     writeInProgress = false;
+    if (locked) await releaseLock();
+    if (unsynced) scheduleRetryPush();
   }
 }
 
@@ -323,7 +462,7 @@ async function rawRun(sql, params) {
   if (cloud) return cloud.execute({ sql, args: params });
   return withLock(async () => {
     if (isMutation(sql)) {
-      return localWrite(async () => sqlite.prepare(sql).run(...params));
+      return localWrite(async () => sqlite.prepare(sql).run(...params), { sql, params });
     }
     await refreshIfStale();
     return sqlite.prepare(sql).run(...params);
@@ -527,10 +666,15 @@ const ready = (async () => {
 
   // One flush for the whole boot sequence (schema/migrations above).
   if (useBlob) {
+    let locked = false;
     try {
-      await pushToBlob();
+      locked = await acquireLock();
+      // Another instance is mid-write; its push is newer than this snapshot.
+      if (locked) await pushToBlob();
     } catch (err) {
       console.warn('⚠️  Could not persist database to Blob:', err.message);
+    } finally {
+      if (locked) await releaseLock();
     }
   }
   booted = true;
