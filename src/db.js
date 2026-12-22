@@ -95,6 +95,9 @@ let writeInProgress = false; // a mutation/push is running — never pull over i
 // object, network). Such an instance must never push, or it would replace the
 // real database with the empty one it started from.
 let pullFailed = false;
+// True while the code that holds the cross-instance lock is doing the writing,
+// so the write path does not try to take the same lock again.
+let lockManaged = false;
 
 /**
  * Read the persisted database straight from origin storage.
@@ -161,6 +164,15 @@ async function pullFromBlob() {
       '— this instance will not write to storage.'
     );
     return false;
+  }
+}
+
+function fileStamp() {
+  try {
+    const stat = fs.statSync(DB_PATH);
+    return `${stat.size}:${stat.mtimeMs}`;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -409,7 +421,9 @@ async function localWrite(apply, record) {
   // Serialise every write across instances, then pull the newest remote copy
   // inside the lock. Without the lock two lambdas could each upload a snapshot
   // that predates the other's insert, silently dropping one of them.
-  const locked = useBlob ? await acquireLock() : false;
+  // `lockManaged` means the caller already holds the lock and will release it.
+  const acquired = useBlob && !lockManaged ? await acquireLock() : false;
+  const locked = useBlob ? (lockManaged || acquired) : false;
   let unsynced = false;
   try {
     // Pull the newest remote copy now that nobody else can be writing, then hold
@@ -431,7 +445,7 @@ async function localWrite(apply, record) {
     return out;
   } finally {
     writeInProgress = false;
-    if (locked) await releaseLock();
+    if (acquired) await releaseLock();
     if (unsynced) scheduleRetryPush();
   }
 }
@@ -613,12 +627,7 @@ async function tableColumns(table) {
   return rawAll(`SELECT name FROM pragma_table_info('${table}')`, []);
 }
 
-const ready = (async () => {
-  if (!cloud) {
-    if (useBlob) await pullFromBlob();
-    openSqlite();
-  }
-
+async function migrate() {
   // Recreate tables if an old OAuth-only schema (no password_hash) is found.
   try {
     const columns = await tableColumns('users');
@@ -671,19 +680,45 @@ const ready = (async () => {
       console.log('✅ Added google_id column to users table');
     }
   } catch (_) {}
+}
 
-  // One flush for the whole boot sequence (schema/migrations above).
-  if (useBlob) {
-    let locked = false;
-    try {
-      locked = await acquireLock();
-      // Another instance is mid-write; its push is newer than this snapshot.
-      if (locked) await pushToBlob();
-    } catch (err) {
-      console.warn('⚠️  Could not persist database to Blob:', err.message);
-    } finally {
-      if (locked) await releaseLock();
+const ready = (async () => {
+  if (!cloud) {
+    if (useBlob) await pullFromBlob();
+    openSqlite();
+  }
+
+  if (!useBlob) {
+    await migrate();
+    booted = true;
+    return;
+  }
+
+  // Migrations change the stored database, so they run under the same lock as
+  // any other write, on top of the newest copy. Running them unlocked made every
+  // cold instance upload its own snapshot — which quietly undid writes (such as
+  // a just-posted review) made by another instance moments earlier.
+  lockManaged = true;
+  let locked = false;
+  try {
+    locked = await acquireLock();
+    if (locked) {
+      try {
+        await pullOverwrite();
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+      }
     }
+    const before = fileStamp();
+    await migrate();
+    // Only upload when the migrations actually changed something. An unchanged
+    // copy does not need another write.
+    if (locked && fileStamp() !== before) await pushToBlob();
+  } catch (err) {
+    console.warn('⚠️  Could not persist database to Blob:', err.message);
+  } finally {
+    lockManaged = false;
+    if (locked) await releaseLock();
   }
   booted = true;
 })();
