@@ -41,6 +41,16 @@ async function getFileUrl(key) {
   }
 }
 
+/** Metadata (url, size) for a stored key. Returns null if missing. */
+async function headFile(key) {
+  if (!blob) return null;
+  try {
+    return await blob.head(key);
+  } catch (_) {
+    return null;
+  }
+}
+
 /** Delete a stored key. Returns true when blob storage handled it. */
 async function deleteFile(key) {
   if (!blob) return false;
@@ -52,4 +62,4 @@ async function deleteFile(key) {
   }
 }
 
-module.exports = { blobEnabled, saveFile, getFileUrl, deleteFile, BOOKS_PREFIX, AVATARS_PREFIX };
+module.exports = { blobEnabled, saveFile, getFileUrl, headFile, deleteFile, BOOKS_PREFIX, AVATARS_PREFIX };

@@ -90,12 +90,37 @@ let remoteStamp = null; // uploadedAt of the blob copy we last synced with
 let dirty = false; // local writes not yet pushed
 let lastCheckAt = 0;
 let booted = false;
+let writeInProgress = false; // a mutation/push is running — never pull over it
+
+/**
+ * Blob URLs are served through a CDN, so a plain fetch can hand back the
+ * previous body even after a new upload. Keying the URL on uploadedAt makes
+ * every sync fetch a different URL, so we always decrypt the version we asked
+ * for instead of silently reverting to an older database.
+ */
+function stampedUrl(meta) {
+  const url = new URL(meta.url);
+  url.searchParams.set('v', String(meta.uploadedAt || Date.now()));
+  return url.toString();
+}
+
+/**
+ * Every local read/write runs through this queue. A pull from Blob rewrites the
+ * SQLite file on disk, so letting one run while another request is mid-insert
+ * would overwrite that request's row and make writes vanish.
+ */
+let opQueue = Promise.resolve();
+function withLock(task) {
+  const run = opQueue.catch(() => {}).then(task);
+  opQueue = run.then(() => {}, () => {});
+  return run;
+}
 
 /** Download + decrypt the persisted database into /tmp (cold start). */
 async function pullFromBlob() {
   try {
     const meta = await blob.head(DB_BLOB_KEY);
-    const res = await fetch(meta.url);
+    const res = await fetch(stampedUrl(meta));
     if (!res.ok) throw new Error(`blob download failed: ${res.status}`);
     fs.writeFileSync(DB_PATH, decrypt(Buffer.from(await res.arrayBuffer())));
     remoteStamp = meta.uploadedAt || null;
@@ -147,7 +172,7 @@ function pushToBlob() {
  * so a burst of writes only checks once.
  */
 async function refreshIfStale(force = false) {
-  if (!useBlob || dirty) return;
+  if (!useBlob || dirty || writeInProgress) return;
   const now = Date.now();
   // Mutations always check the remote copy so another instance's upload is
   // never clobbered by a stale local snapshot. Reads check at most every 2s
@@ -157,7 +182,7 @@ async function refreshIfStale(force = false) {
   try {
     const meta = await blob.head(DB_BLOB_KEY);
     if (remoteStamp && meta.uploadedAt === remoteStamp) return;
-    const res = await fetch(meta.url);
+    const res = await fetch(stampedUrl(meta));
     if (!res.ok) return;
     fs.writeFileSync(DB_PATH, decrypt(Buffer.from(await res.arrayBuffer())));
     remoteStamp = meta.uploadedAt || null;
@@ -184,12 +209,27 @@ const isMutation = (sql) => MUTATION.test(sql);
 
 // --- raw drivers (bypass the boot gate; used by the boot sequence itself) ---
 
+async function localWrite(apply) {
+  // Pull the newest remote copy first, then hold the critical section until the
+  // push finishes: nothing else in this process may pull a database copy while
+  // the write is in flight, or it would overwrite the row we just inserted.
+  await refreshIfStale(true);
+  writeInProgress = true;
+  try {
+    const out = await apply();
+    await persistAfterWrite();
+    return out;
+  } finally {
+    writeInProgress = false;
+  }
+}
+
 async function rawExec(sql) {
   if (cloud) return cloud.executeMultiple(sql);
-  if (isMutation(sql)) await refreshIfStale(true);
-  const out = sqlite.exec(sql);
-  await persistAfterWrite();
-  return out;
+  return withLock(async () => {
+    if (isMutation(sql)) return localWrite(async () => sqlite.exec(sql));
+    return sqlite.exec(sql);
+  });
 }
 
 async function rawAll(sql, params) {
@@ -197,8 +237,10 @@ async function rawAll(sql, params) {
     const rs = await cloud.execute({ sql, args: params });
     return rs.rows;
   }
-  await refreshIfStale();
-  return sqlite.prepare(sql).all(...params);
+  return withLock(async () => {
+    await refreshIfStale();
+    return sqlite.prepare(sql).all(...params);
+  });
 }
 
 async function rawGet(sql, params) {
@@ -206,16 +248,21 @@ async function rawGet(sql, params) {
     const rs = await cloud.execute({ sql, args: params });
     return rs.rows[0]; // undefined when no row, like node:sqlite
   }
-  await refreshIfStale();
-  return sqlite.prepare(sql).get(...params);
+  return withLock(async () => {
+    await refreshIfStale();
+    return sqlite.prepare(sql).get(...params);
+  });
 }
 
 async function rawRun(sql, params) {
   if (cloud) return cloud.execute({ sql, args: params });
-  if (isMutation(sql)) await refreshIfStale(true);
-  const out = sqlite.prepare(sql).run(...params);
-  await persistAfterWrite();
-  return out;
+  return withLock(async () => {
+    if (isMutation(sql)) {
+      return localWrite(async () => sqlite.prepare(sql).run(...params));
+    }
+    await refreshIfStale();
+    return sqlite.prepare(sql).run(...params);
+  });
 }
 
 // --- schema + migrations (idempotent) --------------------------------------

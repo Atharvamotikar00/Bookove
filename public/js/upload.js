@@ -2,6 +2,18 @@ const form = document.getElementById('upload-form');
 const msgEl = document.getElementById('form-msg');
 const signedOutNotice = document.getElementById('signed-out-notice');
 
+// On Vercel the function body is capped at 4.5 MB, so larger files go straight
+// from the browser to Blob storage. The server tells us which mode is live.
+const UPLOAD_MODE = (async () => {
+  try {
+    const res = await fetch('/api/books/upload-mode');
+    if (!res.ok) return { directUpload: false };
+    return await res.json();
+  } catch {
+    return { directUpload: false };
+  }
+})();
+
 (async function gateOnAuth() {
   try {
     const res = await fetch('/auth/me');
@@ -54,15 +66,25 @@ form.addEventListener('submit', async (e) => {
     return;
   }
 
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('title', document.getElementById('title').value);
-  formData.append('author', document.getElementById('author').value);
-  formData.append('description', document.getElementById('description').value);
-  formData.append('shareWithOthers', shareWithOthers);
-  formData.append('writtenByMe', writtenByMe);
-  formData.append('genres', document.getElementById('selected-genres').value);
-  formData.append('language', document.getElementById('language').value);
+  const fields = {
+    title: document.getElementById('title').value,
+    author: document.getElementById('author').value,
+    description: document.getElementById('description').value,
+    shareWithOthers: shareWithOthers,
+    writtenByMe: writtenByMe,
+    genres: document.getElementById('selected-genres').value,
+    language: document.getElementById('language').value,
+  };
+
+  const mode = await UPLOAD_MODE;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const direct = mode.directUpload && ['pdf', 'epub', 'txt', 'mobi'].includes(ext);
+
+  if (mode.directUpload && direct && file.size > (mode.maxDirectBytes || 100 * 1024 * 1024)) {
+    msgEl.textContent = 'Files up to 100MB can be uploaded here. Please compress or split this one first.';
+    msgEl.className = 'form-msg error';
+    return;
+  }
 
   const submitBtn = form.querySelector('button[type="submit"]');
   const originalLabel = submitBtn.textContent;
@@ -70,6 +92,36 @@ form.addEventListener('submit', async (e) => {
   submitBtn.textContent = 'Uploading…';
   msgEl.textContent = 'Uploading your book — this can take a moment for larger files…';
   msgEl.className = 'form-msg';
+
+  if (direct) {
+    try {
+      const data = await uploadDirect(file, ext, fields, (pct) => {
+        msgEl.textContent = pct === null
+          ? 'Uploading your book — this can take a moment for larger files…'
+          : `Uploading your book… ${pct}%`;
+      });
+      msgEl.textContent = 'Added! Taking you to the shelf…';
+      msgEl.className = 'form-msg success';
+      setTimeout(() => { window.location.href = `reader.html?id=${data.id}`; }, 900);
+      return;
+    } catch (err) {
+      msgEl.textContent = err.message || 'Upload failed. Please try again.';
+      msgEl.className = 'form-msg error';
+      submitBtn.disabled = false;
+      submitBtn.textContent = originalLabel;
+      return;
+    }
+  }
+
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('title', fields.title);
+  formData.append('author', fields.author);
+  formData.append('description', fields.description);
+  formData.append('shareWithOthers', fields.shareWithOthers);
+  formData.append('writtenByMe', fields.writtenByMe);
+  formData.append('genres', fields.genres);
+  formData.append('language', fields.language);
 
   try {
     const res = await fetch('/api/books/upload', { method: 'POST', body: formData });
@@ -105,6 +157,43 @@ form.addEventListener('submit', async (e) => {
     submitBtn.textContent = originalLabel;
   }
 });
+
+// --- Direct-to-storage upload (large files) -------------------------------
+// The official Blob client SDK is loaded on demand: it keeps the file off our
+// function (which Vercel caps at 4.5 MB) and only costs a fetch when used.
+async function uploadDirect(file, ext, fields, onProgress) {
+  let upload;
+  try {
+    ({ upload } = await import('https://esm.sh/@vercel/blob@2.8.0/client'));
+  } catch {
+    throw new Error('Could not load the uploader — check your connection and try again.');
+  }
+
+  const pathname = `books/${crypto.randomUUID()}.${ext}`;
+  let blob;
+  try {
+    blob = await upload(pathname, file, {
+      access: 'public',
+      handleUploadUrl: '/api/books/upload-token',
+      clientPayload: JSON.stringify({ format: ext }),
+      multipart: false,
+      onUploadProgress: (event) => onProgress(Math.round(event.percentage)),
+    });
+  } catch (err) {
+    throw new Error(err && err.message ? err.message : 'The upload to storage failed.');
+  }
+
+  const res = await fetch('/api/books/upload-complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pathname: blob.pathname, originalFilename: file.name, ...fields }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.id) {
+    throw new Error(data.error || 'The file uploaded but the book could not be saved. Please try again.');
+  }
+  return data;
+}
 
 // --- Genre chip toggle logic ---
 const selectedGenresInput = document.getElementById('selected-genres');

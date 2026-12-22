@@ -207,7 +207,9 @@ async function init() {
   }
 
   const fileUrl = `/api/books/${bookId}/file`;
-  downloadLink.href = fileUrl;
+  // The reader streams the plain URL; the download button asks the server for
+  // an attachment response so browsers save the file.
+  downloadLink.href = `${fileUrl}?download=1`;
   downloadLink.setAttribute('download', book.original_filename);
 
   try {

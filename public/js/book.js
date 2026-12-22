@@ -152,8 +152,32 @@ function renderBook(book) {
   const readBtn = document.getElementById('read-btn');
   readBtn.href = `reader.html?id=${encodeURIComponent(book.id)}`;
   const downloadBtn = document.getElementById('download-btn');
-  downloadBtn.href = `/api/books/${encodeURIComponent(book.id)}/file`;
+  // ?download=1 makes the server send Content-Disposition: attachment, so the
+  // file is saved instead of opened inline by the browser.
+  downloadBtn.href = `/api/books/${encodeURIComponent(book.id)}/file?download=1`;
   downloadBtn.setAttribute('download', book.original_filename || 'book');
+
+  // Uploaders can delete their own book from this page.
+  const deleteBtn = document.getElementById('delete-book-btn');
+  const isOwner = currentUser && book.uploader_id && currentUser.id === book.uploader_id;
+  if (deleteBtn && isOwner) {
+    deleteBtn.style.display = '';
+    deleteBtn.addEventListener('click', async () => {
+      if (!confirm(`Delete "${book.title}"? This cannot be undone.`)) return;
+      deleteBtn.disabled = true;
+      deleteBtn.textContent = 'Deleting…';
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(book.id)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not delete this book.');
+        window.location.href = 'index.html';
+      } catch (err) {
+        deleteBtn.disabled = false;
+        deleteBtn.textContent = 'Delete this book';
+        alert(err.message || 'Could not delete this book.');
+      }
+    });
+  }
 }
 
 async function loadRatingSummary() {
@@ -271,15 +295,34 @@ function highlightComposeStars(rating) {
   });
 }
 
-async function loadReviews() {
+async function fetchReviews() {
   try {
     const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/reviews`);
-    if (!res.ok) throw new Error();
-    reviews = await res.json();
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
   } catch {
-    reviews = [];
+    return null;
+  }
+}
+
+async function loadReviews() {
+  reviews = (await fetchReviews()) || [];
+  renderReviews();
+}
+
+// Keep the list authoritative after a write: use the server's copy when it
+// sends one, otherwise re-read it. If the author's own review is somehow
+// missing, keep their words on screen instead of silently dropping them.
+async function syncReviewsAfterWrite(payload, fallbackReview) {
+  const next = Array.isArray(payload) ? payload : null;
+  reviews = next || (await fetchReviews()) || [];
+  if (currentUser && fallbackReview && !reviews.some((r) => r.user_id === currentUser.id)) {
+    reviews.unshift(fallbackReview);
   }
   renderReviews();
+  const card = fallbackReview && reviewsList.querySelector(`.review-card[data-review-id="${fallbackReview.id}"]`);
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 async function postJson(url, payload, method = 'POST') {
@@ -327,10 +370,19 @@ submitBtn.addEventListener('click', async () => {
       body,
       rating: selectedRating || null,
     });
-    reviews = data.reviews || [];
+    await syncReviewsAfterWrite(data.reviews, {
+      id: (myReview && myReview.id) || `pending-${Date.now()}`,
+      book_id: bookId,
+      user_id: currentUser.id,
+      user_name: currentUser.username || currentUser.name || 'You',
+      user_avatar: currentUser.avatarUrl || '',
+      rating: selectedRating || null,
+      body,
+      created_at: new Date().toISOString(),
+      replies: (myReview && myReview.replies) || [],
+    });
     reviewMsg.textContent = 'Thanks — your review is live.';
     reviewMsg.className = 'form-msg success';
-    renderReviews();
     loadRatingSummary();
   } catch (err) {
     reviewMsg.textContent = err.message || 'Could not post your review.';
@@ -395,8 +447,7 @@ reviewsList.addEventListener('click', async (e) => {
         `/api/books/${encodeURIComponent(bookId)}/reviews/${encodeURIComponent(reviewId)}/replies`,
         { body }
       );
-      reviews = data.reviews || [];
-      renderReviews();
+      await syncReviewsAfterWrite(data.reviews);
     } catch (err) {
       msg.textContent = err.message || 'Could not post your reply.';
       msg.className = 'form-msg error';
@@ -415,10 +466,9 @@ reviewsList.addEventListener('click', async (e) => {
         null,
         'DELETE'
       );
-      reviews = data.reviews || [];
       reviewBody.value = '';
       selectedRating = 0;
-      renderReviews();
+      await syncReviewsAfterWrite(data.reviews);
       loadRatingSummary();
     } catch (err) {
       alert(err.message || 'Could not delete your review.');

@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { convertMobiToEpub } = require('../utils/convert');
 const db = require('../db');
-const { blobEnabled, saveFile, getFileUrl, deleteFile, BOOKS_PREFIX } = require('../utils/storage');
+const { blobEnabled, saveFile, getFileUrl, headFile, deleteFile, BOOKS_PREFIX } = require('../utils/storage');
 
 const router = express.Router();
 
@@ -25,6 +25,75 @@ const CONTENT_TYPES = {
   txt: 'text/plain; charset=utf-8',
   mobi: 'application/x-mobipocket-ebook',
 };
+
+const VALID_FORMATS = ['pdf', 'epub', 'txt', 'mobi'];
+// Client uploads send the browser's MIME type, which has no charset suffix.
+const DIRECT_UPLOAD_CONTENT_TYPES = [
+  'application/pdf',
+  'application/epub+zip',
+  'text/plain',
+  'application/x-mobipocket-ebook',
+  'application/octet-stream',
+];
+
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+// Vercel Functions reject request bodies over 4.5 MB, so browsers upload
+// straight to Blob storage instead. Single PUT uploads top out around 100 MB;
+// bigger files would need a multipart transfer.
+const MAX_DIRECT_BYTES = 100 * 1024 * 1024;
+
+function parseGenres(genres) {
+  if (!genres) return [];
+  try {
+    const parsed = typeof genres === 'string' ? JSON.parse(genres) : genres;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return typeof genres === 'string'
+      ? genres.split(',').map((g) => g.trim()).filter(Boolean)
+      : [];
+  }
+}
+
+// Single source of truth for the books row, used by both the multipart upload
+// (local dev) and the browser-to-Blob upload (production).
+async function insertBookRow({
+  bookId,
+  title,
+  author,
+  description,
+  format,
+  genresArr,
+  language,
+  originalFilename,
+  storedFilename,
+  fileSize,
+  user,
+  writtenByMe,
+  shareWithOthers,
+}) {
+  await db.prepare(
+    `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain, share_with_others, written_by_me, file_size)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    bookId,
+    title.trim(),
+    (author || 'Unknown').trim(),
+    (description || '').trim(),
+    format,
+    JSON.stringify(genresArr || []),
+    (language || 'English').trim(),
+    originalFilename,
+    storedFilename,
+    user.id,
+    user.username,
+    user.avatar_url || '',
+    writtenByMe ? 1 : 0,
+    0,
+    shareWithOthers ? 1 : 0,
+    writtenByMe ? 1 : 0,
+    fileSize || 0
+  );
+}
 
 // --- List books (with optional search, format, genre, trending filter) -----
 router.get('/', async (req, res) => {
@@ -144,8 +213,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 
   // Determine format from extension
   const ext = path.extname(req.file.originalname).toLowerCase().replace('.', '');
-  const validFormats = ['pdf', 'epub', 'txt', 'mobi'];
-  if (!validFormats.includes(ext)) {
+  if (!VALID_FORMATS.includes(ext)) {
     try { fs.unlinkSync(req.file.path); } catch (_) {}
     return res.status(400).json({ error: 'Unsupported file format. Use PDF, EPUB, TXT, or MOBI.' });
   }
@@ -185,42 +253,22 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     if (stagedPath !== req.file.path) { try { fs.unlinkSync(stagedPath); } catch (_) {} }
   }
 
-  const user = req.user;
-
-  // Parse genres — accept JSON array or comma-separated string
-  let genresArr = [];
-  if (genres) {
-    try {
-      genresArr = typeof genres === 'string' ? JSON.parse(genres) : genres;
-      if (!Array.isArray(genresArr)) genresArr = [];
-    } catch {
-      genresArr = genres.split(',').map(g => g.trim()).filter(Boolean);
-    }
-  }
-
   try {
-    await db.prepare(
-      `INSERT INTO books (id, title, author, description, format, genres, language, original_filename, stored_filename, uploader_id, uploader_name, uploader_avatar, rights_attested, is_public_domain, share_with_others, written_by_me, file_size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+    await insertBookRow({
       bookId,
-      title.trim(),
-      (author || 'Unknown').trim(),
-      (description || '').trim(),
-      finalFormat,
-      JSON.stringify(genresArr),
-      (language || 'English').trim(),
-      req.file.originalname,
+      title,
+      author,
+      description,
+      format: finalFormat,
+      genresArr: parseGenres(genres),
+      language,
+      originalFilename: req.file.originalname,
       storedFilename,
-      user.id,
-      user.username,
-      user.avatar_url || '',
-      writtenByMe ? 1 : 0,
-      0,
-      shareWithOthers ? 1 : 0,
-      writtenByMe ? 1 : 0,
-      req.file.size || 0
-    );
+      fileSize: req.file.size,
+      user: req.user,
+      writtenByMe,
+      shareWithOthers,
+    });
   } catch (err) {
     console.error('Book insert failed:', err);
     if (blobEnabled) { await deleteFile(BOOKS_PREFIX + storedFilename); }
@@ -229,6 +277,114 @@ router.post('/upload', upload.single('file'), async (req, res) => {
   }
 
   res.status(201).json({ id: bookId, format: finalFormat });
+});
+
+// --- Browser-direct uploads (bypasses the 4.5 MB function body limit) ------
+// The browser asks for a scoped client token, PUTs the file straight to Blob
+// storage, then tells us about it so the row can be created.
+
+router.get('/upload-mode', (req, res) => {
+  res.json({
+    directUpload: blobEnabled,
+    maxDirectBytes: MAX_DIRECT_BYTES,
+    maxBytes: MAX_UPLOAD_BYTES,
+  });
+});
+
+router.post('/upload-token', async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Please sign in to upload books.' });
+  }
+  if (!blobEnabled) {
+    return res.status(503).json({ error: 'Direct uploads are not configured on this server.' });
+  }
+
+  const { handleUpload } = require('@vercel/blob/client');
+  try {
+    const jsonResponse = await handleUpload({
+      body: req.body,
+      request: req,
+      onBeforeGenerateToken: async (pathname) => {
+        const match = /^books\/[A-Za-z0-9][A-Za-z0-9._-]*$/.exec(pathname || '');
+        if (!match) throw new Error('Invalid upload path.');
+        const ext = path.extname(pathname).toLowerCase().replace('.', '');
+        if (!VALID_FORMATS.includes(ext)) {
+          throw new Error('Unsupported file format. Use PDF, EPUB, TXT, or MOBI.');
+        }
+        return {
+          allowedContentTypes: DIRECT_UPLOAD_CONTENT_TYPES,
+          maximumSizeInBytes: MAX_DIRECT_BYTES,
+          addRandomSuffix: false,
+          allowOverwrite: false,
+          tokenPayload: JSON.stringify({ userId: req.user.id }),
+        };
+      },
+    });
+    res.json(jsonResponse);
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Could not start the upload.' });
+  }
+});
+
+router.post('/upload-complete', async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Please sign in to upload books.' });
+  }
+  if (!blobEnabled) {
+    return res.status(503).json({ error: 'Direct uploads are not configured on this server.' });
+  }
+
+  const body = req.body || {};
+  const pathname = String(body.pathname || '');
+  if (!/^books\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(pathname)) {
+    return res.status(400).json({ error: 'Invalid upload reference.' });
+  }
+
+  const storedFilename = pathname.slice(BOOKS_PREFIX.length);
+  const ext = path.extname(storedFilename).toLowerCase().replace('.', '');
+  if (!VALID_FORMATS.includes(ext)) {
+    return res.status(400).json({ error: 'Unsupported file format. Use PDF, EPUB, TXT, or MOBI.' });
+  }
+
+  const title = String(body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Title is required.' });
+  if (body.shareWithOthers !== true && body.shareWithOthers !== 'true') {
+    return res.status(400).json({ error: "Please confirm you'd like to share this book with other readers." });
+  }
+
+  const storedUrl = await getFileUrl(pathname);
+  if (!storedUrl) return res.status(404).json({ error: 'The uploaded file could not be found.' });
+
+  const meta = await headFile(pathname);
+  if (meta && meta.size > MAX_UPLOAD_BYTES) {
+    await deleteFile(pathname);
+    return res.status(400).json({ error: 'That file is larger than 200MB.' });
+  }
+
+  const bookId = crypto.randomUUID();
+  try {
+    await insertBookRow({
+      bookId,
+      title,
+      author: body.author,
+      description: body.description,
+      format: ext,
+      genresArr: parseGenres(body.genres),
+      language: body.language,
+      originalFilename: String(body.originalFilename || storedFilename).slice(0, 255),
+      storedFilename,
+      fileSize: meta ? meta.size : 0,
+      user: req.user,
+      writtenByMe: body.writtenByMe === true || body.writtenByMe === 'true',
+      shareWithOthers: true,
+    });
+  } catch (err) {
+    console.error('Book insert failed:', err);
+    await deleteFile(pathname);
+    return res.status(500).json({ error: 'Failed to record the book.' });
+  }
+
+  res.status(201).json({ id: bookId, format: ext });
 });
 
 // --- Delete book (owner only) ---------------------------------------------
@@ -272,11 +428,21 @@ router.delete('/:id', async (req, res) => {
 });
 
 // --- Serve book file ------------------------------------------------------
+// `?download=1` asks for an attachment response so browsers save the file
+// instead of opening PDFs/EPUBs inline. The reader keeps the plain URL.
+function contentDisposition(filename) {
+  const name = filename || 'book';
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
 router.get('/:id/file', async (req, res) => {
   const book = await db.prepare(`SELECT * FROM books WHERE id = ?`).get(req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found.' });
 
   const contentType = CONTENT_TYPES[book.format] || 'application/octet-stream';
+  const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+  const attachment = wantsDownload ? contentDisposition(book.original_filename) : null;
 
   if (blobEnabled) {
     const url = await getFileUrl(BOOKS_PREFIX + book.stored_filename);
@@ -287,6 +453,7 @@ router.get('/:id/file', async (req, res) => {
         return res.status(502).json({ error: 'File unavailable.' });
       }
       res.setHeader('Content-Type', contentType);
+      if (attachment) res.setHeader('Content-Disposition', attachment);
       const len = upstream.headers.get('content-length');
       if (len) res.setHeader('Content-Length', len);
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -303,6 +470,10 @@ router.get('/:id/file', async (req, res) => {
   }
 
   res.setHeader('Content-Type', contentType);
+  if (attachment) {
+    res.setHeader('Content-Disposition', attachment);
+    return res.sendFile(filePath);
+  }
   res.sendFile(filePath);
 });
 
