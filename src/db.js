@@ -93,18 +93,36 @@ let booted = false;
 let writeInProgress = false; // a mutation/push is running — never pull over it
 
 /**
- * Read the persisted database straight from origin storage. Fetching the public
- * blob URL goes through the CDN, which happily hands back the previous body
- * after a fresh upload — decrypting that reverted the local copy and silently
- * dropped writes that had already been saved. `get({ useCache: false })` reads
- * the current object every time.
+ * Read the persisted database straight from origin storage.
+ *
+ * Public blob URLs are served through Vercel's CDN, which can hand back the
+ * previous body for a while after a fresh overwrite (the SDK's `useCache:
+ * false` is only honoured for private stores, so `get()` does not help here).
+ * Decrypting a stale body reverted the local copy and silently dropped writes
+ * that had already been saved. A unique query string per read forces the edge
+ * to miss and pull the current object from origin.
  */
-async function downloadDb() {
-  const result = await blob.get(DB_BLOB_KEY, { access: 'public', useCache: false });
-  if (!result || !result.stream) throw new Error('blob download failed');
-  const chunks = [];
-  for await (const chunk of result.stream) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
+async function downloadDb(meta) {
+  const url = new URL(meta.url);
+  url.searchParams.set('v', String(meta.uploadedAt || ''));
+  url.searchParams.set('n', `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const res = await fetch(url.toString(), { cache: 'no-store' });
+  if (!res.ok) {
+    const err = new Error(`blob download failed (HTTP ${res.status})`);
+    if (res.status === 404) err.name = 'BlobNotFoundError';
+    throw err;
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * Identify a specific version of the stored database. `uploadedAt` alone is
+ * only second-precise, and `put()` does not always return it, so the etag/size
+ * keeps two writes in the same second distinguishable.
+ */
+function stampOf(meta) {
+  if (!meta) return null;
+  return [meta.uploadedAt || '', meta.etag || '', meta.size || ''].join('|');
 }
 
 /**
@@ -123,8 +141,8 @@ function withLock(task) {
 async function pullFromBlob() {
   try {
     const meta = await blob.head(DB_BLOB_KEY);
-    fs.writeFileSync(DB_PATH, decrypt(await downloadDb()));
-    remoteStamp = meta.uploadedAt || null;
+    fs.writeFileSync(DB_PATH, decrypt(await downloadDb(meta)));
+    remoteStamp = stampOf(meta);
     dirty = false;
     console.log('✅ Loaded persisted database from Blob');
     return true;
@@ -154,8 +172,15 @@ function pushToBlob() {
           allowOverwrite: true,
           contentType: 'application/octet-stream',
         });
-        remoteStamp = meta.uploadedAt || new Date().toISOString();
         dirty = false;
+        // `put()` does not reliably report `uploadedAt`, and guessing it made
+        // the next write pull a copy over the row we had just saved. Record the
+        // real version from head() instead.
+        try {
+          remoteStamp = stampOf(await blob.head(DB_BLOB_KEY));
+        } catch (_) {
+          remoteStamp = stampOf(meta);
+        }
         return;
       } catch (err) {
         lastErr = err;
@@ -182,9 +207,10 @@ async function refreshIfStale(force = false) {
   lastCheckAt = now;
   try {
     const meta = await blob.head(DB_BLOB_KEY);
-    if (remoteStamp && meta.uploadedAt === remoteStamp) return;
-    fs.writeFileSync(DB_PATH, decrypt(await downloadDb()));
-    remoteStamp = meta.uploadedAt || null;
+    const stamp = stampOf(meta);
+    if (remoteStamp && stamp && stamp === remoteStamp) return;
+    fs.writeFileSync(DB_PATH, decrypt(await downloadDb(meta)));
+    remoteStamp = stamp;
     try { sqlite.close(); } catch (_) {}
     openSqlite();
     console.log('🔄 Refreshed database from Blob (another instance wrote)');
