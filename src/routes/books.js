@@ -38,9 +38,8 @@ const DIRECT_UPLOAD_CONTENT_TYPES = [
 
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 // Vercel Functions reject request bodies over 4.5 MB, so browsers upload
-// straight to Blob storage instead. Single PUT uploads top out around 100 MB;
-// bigger files would need a multipart transfer.
-const MAX_DIRECT_BYTES = 100 * 1024 * 1024;
+// straight to Blob storage instead, in chunks (multipart), which carries the
+// full 200 MB limit.
 
 function parseGenres(genres) {
   if (!genres) return [];
@@ -286,7 +285,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 router.get('/upload-mode', (req, res) => {
   res.json({
     directUpload: blobEnabled,
-    maxDirectBytes: MAX_DIRECT_BYTES,
+    maxDirectBytes: MAX_UPLOAD_BYTES,
     maxBytes: MAX_UPLOAD_BYTES,
   });
 });
@@ -313,7 +312,8 @@ router.post('/upload-token', async (req, res) => {
         }
         return {
           allowedContentTypes: DIRECT_UPLOAD_CONTENT_TYPES,
-          maximumSizeInBytes: MAX_DIRECT_BYTES,
+          // Chunked (multipart) direct uploads can carry the full 200MB limit.
+          maximumSizeInBytes: MAX_UPLOAD_BYTES,
           addRandomSuffix: false,
           allowOverwrite: false,
           tokenPayload: JSON.stringify({ userId: req.user.id }),

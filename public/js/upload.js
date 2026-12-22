@@ -80,8 +80,8 @@ form.addEventListener('submit', async (e) => {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   const direct = mode.directUpload && ['pdf', 'epub', 'txt', 'mobi'].includes(ext);
 
-  if (mode.directUpload && direct && file.size > (mode.maxDirectBytes || 100 * 1024 * 1024)) {
-    msgEl.textContent = 'Files up to 100MB can be uploaded here. Please compress or split this one first.';
+  if (direct && file.size > (mode.maxDirectBytes || 200 * 1024 * 1024)) {
+    msgEl.textContent = 'That file is larger than 200MB. Please compress it or split it first.';
     msgEl.className = 'form-msg error';
     return;
   }
@@ -176,7 +176,8 @@ async function uploadDirect(file, ext, fields, onProgress) {
       access: 'public',
       handleUploadUrl: '/api/books/upload-token',
       clientPayload: JSON.stringify({ format: ext }),
-      multipart: false,
+      // Chunked upload: a single request is capped well below our 200MB limit.
+      multipart: true,
       onUploadProgress: (event) => onProgress(Math.round(event.percentage)),
     });
   } catch (err) {
