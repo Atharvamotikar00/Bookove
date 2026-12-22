@@ -93,15 +93,18 @@ let booted = false;
 let writeInProgress = false; // a mutation/push is running — never pull over it
 
 /**
- * Blob URLs are served through a CDN, so a plain fetch can hand back the
- * previous body even after a new upload. Keying the URL on uploadedAt makes
- * every sync fetch a different URL, so we always decrypt the version we asked
- * for instead of silently reverting to an older database.
+ * Read the persisted database straight from origin storage. Fetching the public
+ * blob URL goes through the CDN, which happily hands back the previous body
+ * after a fresh upload — decrypting that reverted the local copy and silently
+ * dropped writes that had already been saved. `get({ useCache: false })` reads
+ * the current object every time.
  */
-function stampedUrl(meta) {
-  const url = new URL(meta.url);
-  url.searchParams.set('v', String(meta.uploadedAt || Date.now()));
-  return url.toString();
+async function downloadDb() {
+  const result = await blob.get(DB_BLOB_KEY, { access: 'public', useCache: false });
+  if (!result || !result.stream) throw new Error('blob download failed');
+  const chunks = [];
+  for await (const chunk of result.stream) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -120,9 +123,7 @@ function withLock(task) {
 async function pullFromBlob() {
   try {
     const meta = await blob.head(DB_BLOB_KEY);
-    const res = await fetch(stampedUrl(meta));
-    if (!res.ok) throw new Error(`blob download failed: ${res.status}`);
-    fs.writeFileSync(DB_PATH, decrypt(Buffer.from(await res.arrayBuffer())));
+    fs.writeFileSync(DB_PATH, decrypt(await downloadDb()));
     remoteStamp = meta.uploadedAt || null;
     dirty = false;
     console.log('✅ Loaded persisted database from Blob');
@@ -182,9 +183,7 @@ async function refreshIfStale(force = false) {
   try {
     const meta = await blob.head(DB_BLOB_KEY);
     if (remoteStamp && meta.uploadedAt === remoteStamp) return;
-    const res = await fetch(stampedUrl(meta));
-    if (!res.ok) return;
-    fs.writeFileSync(DB_PATH, decrypt(Buffer.from(await res.arrayBuffer())));
+    fs.writeFileSync(DB_PATH, decrypt(await downloadDb()));
     remoteStamp = meta.uploadedAt || null;
     try { sqlite.close(); } catch (_) {}
     openSqlite();
